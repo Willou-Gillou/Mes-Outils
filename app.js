@@ -1,7 +1,7 @@
 // ==== INITIALISATIONS GLOBALES V0.16.3 ====
 const $ = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
-const APP_VERSION = '4.5.6';
+const APP_VERSION = '4.6.0';
 const DRIVE_FILE_NAME = 'app_sys_data_v1.dat';
 const DRIVE_CLIENT_ID = '68487410553-mp697niljk1ov3sn2ucjfe8ckkqds48p.apps.googleusercontent.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/gmail.send';
@@ -108,6 +108,9 @@ var currentRegulBienId = null;
 var chartsEnabled = true;
 // ── v4.3.6 : Suivi chèques (par compte) ──────────────────────────────────────
 var chequesEnabled = false;
+// ── v4.6.0 : Contrôle de cohérence mensuel (par compte, désactivé par défaut) ─────────────────────
+var controlEnabled = false;
+var controlConfig = { warnPct: 25, alertPct: 50, floor: 20 }; // seuils : écart relatif (%) et plancher en euros
 var chequesManual = []; // [{numero, dateReelle, montant, statut:'non_encaisse'|'annule'}] — chèques non encore repérés dans les transactions
 // ── v3.3.6 : Diagnostic intégré (réglage global, sans distinction de compte) ──
 var diagEnabled = localStorage.getItem('f_diag_enabled') === '1';
@@ -619,7 +622,7 @@ const buildEncryptedPayload = async () => {
         budgetIndicatorConfig: window.budgetIndicatorConfig,
         settingsTs: Date.now(),
     };
-    const plainPayload = JSON.stringify({transactions,rules,categories,version:APP_VERSION,accounts,settings,accountId:currentAccountId,savedCharts:savedCharts,quittancesBiens:quittancesBiens,quittancesEnabled:quittancesEnabled,budgetData:budgetData,budgetEnabled:budgetEnabled,fiscalStartMonthSyndic:fiscalStartMonthSyndic,fiscalStartMonth:fiscalStartMonth,activeTab:activeTab,chartsEnabled:chartsEnabled,chequesEnabled:chequesEnabled,chequesManual:chequesManual});
+    const plainPayload = JSON.stringify({transactions,rules,categories,version:APP_VERSION,accounts,settings,accountId:currentAccountId,savedCharts:savedCharts,quittancesBiens:quittancesBiens,quittancesEnabled:quittancesEnabled,budgetData:budgetData,budgetEnabled:budgetEnabled,fiscalStartMonthSyndic:fiscalStartMonthSyndic,fiscalStartMonth:fiscalStartMonth,activeTab:activeTab,chartsEnabled:chartsEnabled,chequesEnabled:chequesEnabled,chequesManual:chequesManual,controlEnabled:controlEnabled,controlConfig:controlConfig});
     const cipher = await encryptAsync(plainPayload, appSecretKey);
     return JSON.stringify({vault: cipher});
 };
@@ -693,6 +696,10 @@ function decryptPayload(remoteData) {
             localStorage.setItem('f_cheques_enabled_' + currentAccountId, chequesEnabled ? '1' : '0');
         }
         if (typeof applyChequesOptionState === 'function') applyChequesOptionState();
+        controlEnabled = (typeof p.controlEnabled === 'boolean') ? p.controlEnabled : false;
+        if (p.controlConfig && typeof p.controlConfig === 'object') controlConfig = sanitizeControlConfig(p.controlConfig);
+        saveControlLocal();
+        if (typeof applyControlOptionState === 'function') applyControlOptionState();
         if (p.fiscalStartMonthSyndic) {
             fiscalStartMonthSyndic = parseInt(p.fiscalStartMonthSyndic) || 10;
             localStorage.setItem('f_fiscal_syndic_' + currentAccountId, fiscalStartMonthSyndic);
@@ -2351,8 +2358,200 @@ window.onBudgetCloseNotesBlur = function() {
 
 
 
+// ═══════════════════════════════════════════════════════════════════════════════════════
+// CONTRÔLE DE COHÉRENCE MENSUEL — v4.6.0
+// Pour un mois, compare chaque ligne (a) à la médiane des 3 mois précédents et (b) au même mois de
+// l'an dernier. Règles :
+//  • mois en cours / futurs ignorés (incomplets) ; une ligne sans opération ce mois-ci n'est pas évaluée ;
+//  • médiane = 3 mois précédents, valable si au moins 2 d'entre eux contiennent des opérations ;
+//  • un écart ne compte que s'il atteint le seuil relatif ET le plancher en euros ;
+//  • double confirmation : « alerte » seulement si les DEUX références s'écartent dans le même sens ;
+//    une seule référence très écartée (ou une seule disponible) donne une « attention » ;
+//  • favorable / défavorable : montants signés (revenus +, dépenses −), donc écart > 0 = favorable.
+// ═══════════════════════════════════════════════════════════════════════════════════════
+function sanitizeControlConfig(c) {
+    let w = Number(c && c.warnPct), a = Number(c && c.alertPct), f = Number(c && c.floor);
+    if (!(w > 0)) w = 25; if (!(a >= w)) a = Math.max(w, 50); if (!(f >= 0)) f = 20;
+    return { warnPct: w, alertPct: a, floor: f };
+}
+function saveControlLocal() {
+    try { localStorage.setItem('f_control_enabled_' + currentAccountId, controlEnabled ? '1' : '0');
+          localStorage.setItem('f_control_cfg_' + currentAccountId, JSON.stringify(controlConfig)); } catch (e) {}
+}
+function loadControlLocal() {
+    try { controlEnabled = localStorage.getItem('f_control_enabled_' + currentAccountId) === '1';
+          let raw = localStorage.getItem('f_control_cfg_' + currentAccountId);
+          controlConfig = raw ? sanitizeControlConfig(JSON.parse(raw)) : { warnPct: 25, alertPct: 50, floor: 20 }; } catch (e) { controlConfig = { warnPct: 25, alertPct: 50, floor: 20 }; }
+}
+function applyControlOptionState() {
+    let cb = $('optControlCb'); if (cb) cb.checked = controlEnabled;
+    let box = $('controlConfigBox'); if (box) box.style.display = controlEnabled ? 'block' : 'none';
+    let btn = $('controlOpenBtn'); if (btn) btn.style.display = controlEnabled ? '' : 'none';
+    [['ctlWarnPct','warnPct'],['ctlAlertPct','alertPct'],['ctlFloor','floor']].forEach(([id,k]) => { let el = $(id); if (el) el.value = controlConfig[k]; });
+}
+window.toggleControlOption = function(checked) {
+    controlEnabled = !!checked; saveControlLocal(); applyControlOptionState();
+    if (!controlEnabled) { let ov = $('controlOverlay'); if (ov) ov.classList.remove('open'); hideCmpTip(); }
+    window.renderSummary(); triggerSave(false);
+};
+window.setControlConfig = function() {
+    controlConfig = sanitizeControlConfig({ warnPct: $('ctlWarnPct').value, alertPct: $('ctlAlertPct').value, floor: $('ctlFloor').value });
+    saveControlLocal(); applyControlOptionState(); window.renderSummary();
+    let ov = $('controlOverlay'); if (ov && ov.classList.contains('open')) window.renderControlView();
+    triggerSave(false);
+};
+
+const CMP_MONTHS = ['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
+const cmpMonthLabel = ym => CMP_MONTHS[ym % 12] + ' ' + Math.floor(ym / 12);
+const cmpNowYM = () => { let d = new Date(); return d.getFullYear() * 12 + d.getMonth(); };
+function cmpMedian(a) { let b = a.slice().sort((x, y) => x - y), n = b.length; return n % 2 ? b[(n - 1) / 2] : (b[n / 2 - 1] + b[n / 2]) / 2; }
+// Mois civil (année*12 + mois-1) d'une colonne du Tableau de bord : y = année ou exercice décalé "2025-2026", m = "01".."12"
+function cmpCalYM(y, m) {
+    let mi = parseInt(m, 10); if (!(mi >= 1 && mi <= 12)) return null;
+    let yy;
+    if (/^\d{4}$/.test(String(y))) yy = parseInt(y, 10);
+    else { let mm = String(y).match(/^(\d{4})-(\d{4})$/); if (!mm) return null; yy = (mi >= fiscalStartMonth) ? parseInt(mm[1], 10) : parseInt(mm[2], 10); }
+    return yy * 12 + (mi - 1);
+}
+// Index {ligne, mois} → {somme, nombre d'opérations}, sur TOUTES les opérations (indépendant des filtres d'affichage)
+function buildCmpIndex(r1F, r2F, tAxe) {
+    const idx = {};
+    const add = (a, b, ym, amt) => { let k = a + '\u0001' + b + '\u0001' + ym; let e = idx[k] || (idx[k] = { sum: 0, n: 0 }); e.sum += amt; e.n++; };
+    transactions.forEach(t => {
+        let amt = Number(t.amount) || 0; if (!amt) return;
+        let d = String(t[tAxe] || t.dateOp || ''); if (d.length < 7) return;
+        let y = parseInt(d.slice(0, 4), 10), m = parseInt(d.slice(5, 7), 10); if (!y || !m) return;
+        let ym = y * 12 + (m - 1);
+        let map = { cat1: t.cat1 || '_SANS_CATEGORIE', cat2: t.cat2 || '_SANS_CATEGORIE', paymentMethod: t.paymentMethod, label: t.label };
+        let r1 = String(map[r1F] || 'vide'), r2 = r2F ? String(map[r2F] || 'vide') : '';
+        add(r1, '*', ym, amt); if (r2F) add(r1, r2, ym, amt); add('__TOTAL__', '*', ym, amt);
+    });
+    Object.keys(idx).forEach(k => { idx[k].sum = Math.round(idx[k].sum * 100) / 100; });
+    return idx;
+}
+function cmpEvaluate(idx, r1, r2, ym, cfg, nowYM) {
+    const g = k => idx[r1 + '\u0001' + r2 + '\u0001' + k];
+    const cur = g(ym);
+    if (!cur || !cur.n || ym >= (nowYM == null ? cmpNowYM() : nowYM)) return null;
+    const prev = [1, 2, 3].map(k => { let e = g(ym - k); return { ym: ym - k, val: e ? e.sum : 0, n: e ? e.n : 0 }; });
+    const med = prev.filter(p => p.n > 0).length >= 2 ? Math.round(cmpMedian(prev.map(p => p.val)) * 100) / 100 : null;
+    const lyE = g(ym - 12), ly = (lyE && lyE.n) ? lyE.sum : null;
+    const lvl = R => {
+        if (R === null) return null;
+        let d = Math.round((cur.sum - R) * 100) / 100, abs = Math.abs(d), pct = abs / Math.max(Math.abs(R), 0.01);
+        let l = 0;
+        if (abs >= cfg.floor) { if (pct * 100 >= cfg.alertPct) l = 2; else if (pct * 100 >= cfg.warnPct) l = 1; }
+        return { R, d, pct, lvl: l, sign: d > 0 ? 1 : d < 0 ? -1 : 0 };
+    };
+    const a = lvl(med), b = lvl(ly), refs = [a, b].filter(Boolean);
+    let level = 'none';
+    if (refs.length === 2) {
+        if (a.lvl >= 1 && b.lvl >= 1 && a.sign === b.sign) level = Math.max(a.lvl, b.lvl) === 2 ? 'alert' : 'warn';
+        else if (a.lvl === 2 || b.lvl === 2) level = 'warn';
+    } else if (refs.length === 1 && refs[0].lvl === 2) level = 'warn';
+    let flagged = refs.filter(r => r.lvl >= 1);
+    let primary = flagged.length ? flagged.reduce((x, y) => (Math.abs(y.d) > Math.abs(x.d) ? y : x)) : (refs[0] || null);
+    return { level, cur: cur.sum, n: cur.n, prev, med: a, ly: b, lyYM: ym - 12, primary,
+             favorable: !!(primary && primary.d > 0), up: !!(primary && Math.abs(cur.sum) > Math.abs(primary.R)) };
+}
+function cmpIndicatorHtml(r1, r2, y, m) {
+    if (!controlEnabled || !window._cmpIdx) return '';
+    let ym = cmpCalYM(y, m); if (ym === null) return '';
+    let res = cmpEvaluate(window._cmpIdx, r1, r2, ym, controlConfig);
+    if (!res || res.level === 'none') return '';
+    let cls = res.favorable ? 'cmp-good' : (res.level === 'alert' ? 'cmp-bad' : 'cmp-warn');
+    return '<span class="cmp-ind ' + cls + '" data-r1="' + escapeHtml(r1) + '" data-r2="' + escapeHtml(r2) + '" data-ym="' + ym + '" title="Écart à examiner — cliquer pour le détail">' + (res.up ? '▲' : '▼') + '</span>';
+}
+// Sens de l'écart en valeur absolue (cohérent avec la flèche) : ▲ = montant plus important que la référence
+const cmpMagSign = r => (r.d === 0 ? 0 : (Math.abs(r.R + r.d) > Math.abs(r.R) ? 1 : -1));
+const cmpPct = (r) => (cmpMagSign(r) > 0 ? '+' : cmpMagSign(r) < 0 ? '−' : '') + (isFinite(r.pct) ? Math.round(r.pct * 100) : '∞') + ' %';
+const cmpLineLabel = (r1, r2) => r1 === '__TOTAL__' ? 'Solde du mois' : (r2 && r2 !== '*' ? r1 + ' › ' + r2 : r1);
+function cmpRefHtml(label, r, extra) {
+    if (!r) return '<div class="cmp-row"><span>' + label + '</span><span class="cmp-na">pas assez d’historique</span></div>';
+    let cls = r.lvl === 0 ? '' : (r.d > 0 ? 'cmp-good' : 'cmp-bad');
+    return '<div class="cmp-row"><span>' + label + '</span><span><b>' + formatCurrency(r.R) + '</b> <span class="cmp-delta ' + cls + '">' + (r.d === 0 ? '=' : (cmpMagSign(r) > 0 ? '▲' : '▼')) + ' ' + cmpPct(r) + ' (' + (cmpMagSign(r) > 0 ? '+' : '−') + formatCurrency(Math.abs(r.d)) + ')</span></span></div>' + (extra || '');
+}
+function cmpTipHtml(r1, r2, ym, res) {
+    let verdict = res.level === 'alert' ? 'Alerte : écart confirmé par les deux références' : res.level === 'warn' ? 'Attention : écart à examiner' : 'Dans la norme';
+    let prevTxt = res.prev.map(p => cmpMonthLabel(p.ym) + ' ' + (p.n ? formatCurrency(p.val) : '—')).join(' · ');
+    return '<div class="cmp-title">' + escapeHtml(cmpLineLabel(r1, r2)) + ' · ' + cmpMonthLabel(ym) + '</div>'
+        + '<div class="cmp-row"><span>Ce mois</span><span><b>' + formatCurrency(res.cur) + '</b></span></div>'
+        + cmpRefHtml('Médiane 3 mois précédents', res.med, '<div class="cmp-sub">' + escapeHtml(prevTxt) + '</div>')
+        + cmpRefHtml('Même mois ' + Math.floor(res.lyYM / 12), res.ly)
+        + '<div class="cmp-verdict ' + (res.level === 'none' ? '' : (res.favorable ? 'cmp-good' : (res.level === 'alert' ? 'cmp-bad' : 'cmp-warn'))) + '">' + verdict + (res.level !== 'none' ? (res.favorable ? ' (favorable)' : ' (défavorable)') : '') + '</div>';
+}
+function hideCmpTip() { let t = $('cmpTip'); if (t) t.style.display = 'none'; }
+window.showCmpTip = function(el) {
+    if (!window._cmpIdx) return;
+    let r1 = el.dataset.r1, r2 = el.dataset.r2, ym = parseInt(el.dataset.ym, 10);
+    let res = cmpEvaluate(window._cmpIdx, r1, r2, ym, controlConfig); if (!res) return;
+    let tip = $('cmpTip');
+    if (!tip) { tip = document.createElement('div'); tip.id = 'cmpTip'; document.body.appendChild(tip); }
+    tip.innerHTML = cmpTipHtml(r1, r2, ym, res); tip.style.display = 'block';
+    let r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = Math.max(8, Math.min(r.left + r.width / 2 - tw / 2, window.innerWidth - tw - 8));
+    let top = r.bottom + 8; if (top + th > window.innerHeight - 8) top = Math.max(8, r.top - th - 8);
+    tip.style.left = left + 'px'; tip.style.top = top + 'px';
+};
+document.addEventListener('mouseover', e => { let t = e.target && e.target.closest && e.target.closest('.cmp-ind'); if (t) window.showCmpTip(t); });
+document.addEventListener('mouseout', e => { let t = e.target && e.target.closest && e.target.closest('.cmp-ind'); if (t && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.cmp-ind'))) hideCmpTip(); });
+document.addEventListener('click', e => { if (!(e.target && e.target.closest) || (!e.target.closest('.cmp-ind') && !e.target.closest('#cmpTip'))) hideCmpTip(); }, true);
+window.addEventListener('scroll', hideCmpTip, true);
+
+// ── Vue « Contrôle du mois » ──
+window.openControlView = function() {
+    let axe = ($('timeAxe') || { value: 'dateOp' }).value;
+    window._ctlIdx = buildCmpIndex('cat1', 'cat2', axe); window._ctlAxe = axe;
+    let now = cmpNowYM(), months = [];
+    Object.keys(window._ctlIdx).forEach(k => { let p = k.split('\u0001'); if (p[0] === '__TOTAL__') { let ym = parseInt(p[2], 10); if (ym < now) months.push(ym); } });
+    months.sort((a, b) => b - a);
+    let sel = $('ctlMonthSelect');
+    sel.innerHTML = months.map(ym => '<option value="' + ym + '">' + cmpMonthLabel(ym) + '</option>').join('');
+    $('controlOverlay').classList.add('open');
+    window.renderControlView();
+};
+window.renderControlView = function() {
+    let body = $('controlBody'), sel = $('ctlMonthSelect');
+    if (!sel.value) { body.innerHTML = '<p class="cmp-na" style="padding:16px 0;">Aucun mois terminé avec des opérations à contrôler.</p>'; return; }
+    let ym = parseInt(sel.value, 10), idx = window._ctlIdx, now = cmpNowYM();
+    let lines = [], seen = {};
+    Object.keys(idx).forEach(k => { let p = k.split('\u0001'); if (parseInt(p[2], 10) === ym && p[0] !== '__TOTAL__' && p[1] !== '*') seen[p[0] + '\u0001' + p[1]] = [p[0], p[1]]; });
+    Object.values(seen).forEach(([r1, r2]) => { let res = cmpEvaluate(idx, r1, r2, ym, controlConfig, now); if (res) lines.push({ r1, r2, res }); });
+    let flagged = lines.filter(l => l.res.level !== 'none');
+    let unfav = flagged.filter(l => !l.res.favorable).sort((a, b) => Math.abs(b.res.primary.d) - Math.abs(a.res.primary.d));
+    let fav = flagged.filter(l => l.res.favorable).sort((a, b) => Math.abs(b.res.primary.d) - Math.abs(a.res.primary.d));
+    let tot = cmpEvaluate(idx, '__TOTAL__', '*', ym, controlConfig, now);
+    let uncat = transactions.filter(t => (!t.cat1 || !t.cat2 || t.cat1 === '_SANS_CATEGORIE' || t.cat2 === '_SANS_CATEGORIE')).filter(t => { let d = String(t[window._ctlAxe] || t.dateOp || ''); return d.length >= 7 && parseInt(d.slice(0, 4), 10) * 12 + parseInt(d.slice(5, 7), 10) - 1 === ym; }).length;
+    const row = (l, rank) => {
+        let r = l.res, cls = r.favorable ? 'cmp-good' : (r.level === 'alert' ? 'cmp-bad' : 'cmp-warn');
+        const ref = (lab, x) => x ? '<div class="ctl-ref"><span>' + lab + '</span><span>' + formatCurrency(x.R) + ' <span class="' + (x.lvl ? (x.d > 0 ? 'cmp-good' : 'cmp-bad') : '') + '">' + cmpPct(x) + '</span></span></div>' : '<div class="ctl-ref"><span>' + lab + '</span><span class="cmp-na">historique insuffisant</span></div>';
+        return '<div class="ctl-line ' + cls + '" data-r1="' + escapeHtml(l.r1) + '" data-r2="' + escapeHtml(l.r2) + '" onclick="window.openControlLine(this)">'
+            + '<div class="ctl-head"><span class="cmp-ind ' + cls + '" style="cursor:default">' + (r.up ? '▲' : '▼') + '</span><b>' + escapeHtml(l.r2 === '_SANS_CATEGORIE' ? l.r1 : l.r1 + ' › ' + l.r2) + '</b><span class="ctl-amt">' + formatCurrency(r.cur) + '</span></div>'
+            + ref('Médiane 3 mois', r.med) + ref('Même mois ' + Math.floor(r.lyYM / 12), r.ly) + '</div>';
+    };
+    let h = '<div class="ctl-summary">';
+    if (tot) h += '<div><span>Solde du mois</span><b class="' + (tot.cur < 0 ? 'cmp-bad' : 'cmp-good') + '">' + formatCurrency(tot.cur) + '</b>' + (tot.med ? '<small>médiane 3 mois : ' + formatCurrency(tot.med.R) + '</small>' : '') + (tot.ly ? '<small>' + cmpMonthLabel(tot.lyYM) + ' : ' + formatCurrency(tot.ly.R) + '</small>' : '') + '</div>';
+    h += '<div><span>Lignes évaluées</span><b>' + lines.length + '</b><small>' + flagged.length + ' à examiner</small></div>';
+    h += '<div><span>Non catégorisées</span><b class="' + (uncat ? 'cmp-warn' : 'cmp-good') + '">' + uncat + '</b><small>' + (uncat ? 'à traiter avant de conclure' : 'rien à traiter') + '</small></div></div>';
+    if (uncat) h += '<div class="ctl-banner">⚠ ' + uncat + ' opération(s) de ce mois ne sont pas catégorisées : les comparaisons ci-dessous sont incomplètes.</div>';
+    h += '<h4 class="ctl-h">Écarts défavorables' + (unfav.length ? ' (' + unfav.length + ')' : '') + '</h4>';
+    h += unfav.length ? unfav.map((l, i) => row(l, i)).join('') : '<p class="cmp-na">Aucun écart défavorable ce mois-ci.</p>';
+    if (fav.length) h += '<h4 class="ctl-h">Écarts favorables (' + fav.length + ')</h4>' + fav.map((l, i) => row(l, i)).join('');
+    h += '<p class="cmp-na" style="margin-top:14px;font-size:0.82em;">Seuils : attention dès ' + controlConfig.warnPct + ' %, alerte dès ' + controlConfig.alertPct + ' % sur les deux références, écart d’au moins ' + controlConfig.floor + ' €. Réglables dans Paramètres.</p>';
+    body.innerHTML = h;
+};
+window.openControlLine = function(el) {
+    let ym = parseInt($('ctlMonthSelect').value, 10), r1 = el.dataset.r1, r2 = el.dataset.r2, axe = window._ctlAxe;
+    let txs = transactions.filter(t => {
+        if ((t.cat1 || '_SANS_CATEGORIE') !== r1 || (t.cat2 || '_SANS_CATEGORIE') !== r2) return false;
+        let d = String(t[axe] || t.dateOp || ''); return d.length >= 7 && parseInt(d.slice(0, 4), 10) * 12 + parseInt(d.slice(5, 7), 10) - 1 === ym && (Number(t.amount) || 0) !== 0;
+    });
+    window.openTcdDetails(txs, 'ctl');
+};
+
 window.renderSummary = function(force=false) {
     const r1F = $('pivotRows').value, r2F = $('pivotRows2').value, tAxe = $('timeAxe').value;
+    window._cmpIdx = controlEnabled ? buildCmpIndex(r1F, r2F, tAxe) : null;
     localStorage.setItem('f_pivot_v2', JSON.stringify({r1:r1F, r2:r2F, axe:tAxe}));
 
     let validTx = transactions.filter(t => {
@@ -2495,8 +2694,8 @@ window.renderSummary = function(force=false) {
     // transactions étaient bien comptées mais devenaient invisibles, sans aucun moyen d'y accéder
     // depuis le Tableau de bord. On affiche désormais la cellule (et son détail au clic) dès que
     // des transactions existent pour cette clé, même si leur somme nette est 0.
-    const cellFmt2 = (val, key, isSub=false) => (tcdMap[key] && tcdMap[key].length > 0)
-        ? '<td class="tcd-cell' + (isSub?' tcd-sub-amount':'') + '"><span class="tcd-clickable" data-k="' + escapeHtml(key) + '">' + formatCurrency(val) + '</span></td>'
+    const cellFmt2 = (val, key, isSub=false, cr1, cr2, cy, cm) => (tcdMap[key] && tcdMap[key].length > 0)
+        ? '<td class="tcd-cell' + (isSub?' tcd-sub-amount':'') + '"><span class="tcd-clickable" data-k="' + escapeHtml(key) + '">' + formatCurrency(val) + '</span>' + (cr1 !== undefined ? cmpIndicatorHtml(cr1, cr2, cy, cm) : '') + '</td>'
         : '<td class="tcd-cell tcd-zero"></td>';
 
     r1Sorted.forEach(r1 => {
@@ -2508,7 +2707,7 @@ window.renderSummary = function(force=false) {
             if (!isCol) {
                 sortedMonthsOf(y).forEach(m => {
                     let padM = m.toString().padStart(2,'0');
-                    html += cellFmt2(tree[r1].cells[`${r1}::*::${y}::${m}`]||0, `${r1}::*::${y}::${m}`);
+                    html += cellFmt2(tree[r1].cells[`${r1}::*::${y}::${m}`]||0, `${r1}::*::${y}::${m}`, false, r1, '*', y, m);
                 });
             }
             let _ytClass = collapsedYears.has(y) ? 'tcd-cell tcd-total-col' : 'tcd-cell tcd-total-col tcd-year-total-hidden';
@@ -2534,7 +2733,7 @@ window.renderSummary = function(force=false) {
                     if (!isCol) {
                         sortedMonthsOf(y).forEach(m => {
                             let padM = m.toString().padStart(2,'0');
-                            html += cellFmt2(tree[r1].sub[r2].cells[`${r1}::${r2}::${y}::${m}`]||0, `${r1}::${r2}::${y}::${m}`, true);
+                            html += cellFmt2(tree[r1].sub[r2].cells[`${r1}::${r2}::${y}::${m}`]||0, `${r1}::${r2}::${y}::${m}`, true, r1, r2, y, m);
                         });
                     }
                     let ytVal = tree[r1].sub[r2].yearTotals[y]||0;
@@ -2563,7 +2762,7 @@ window.renderSummary = function(force=false) {
                 let padM = m.toString().padStart(2,'0');
                 let v = colTotals[`${y}::${m}`]||0;
                 let _mkey = 'MONTH_TOTAL::' + y + '::' + padM;
-                html += '<td class="tcd-cell">' + ((tcdMap[_mkey] && tcdMap[_mkey].length > 0) ? '<span class="tcd-clickable" data-k="' + _mkey + '">' + formatCurrency(v) + '</span>' : '') + '</td>';
+                html += '<td class="tcd-cell">' + ((tcdMap[_mkey] && tcdMap[_mkey].length > 0) ? '<span class="tcd-clickable" data-k="' + _mkey + '">' + formatCurrency(v) + '</span>' + cmpIndicatorHtml('__TOTAL__', '*', y, padM) : '') + '</td>';
             });
         }
         let yTotal = colTotals[`${y}::ALL`]||0;
@@ -2587,6 +2786,8 @@ window.bindTcdDrillDown = function() {
     // Supprimer l'ancien listener pour éviter les doublons
     if (_tcdClickHandler) { grid.removeEventListener('click', _tcdClickHandler); _tcdClickHandler = null; }
     _tcdClickHandler = function(e) {
+        let cmpEl = e.target.closest('.cmp-ind');
+        if (cmpEl) { e.stopPropagation(); window.showCmpTip(cmpEl); return; }
         // Toggle group via data-toggle-r1
         let toggleEl = e.target.closest('[data-toggle-r1]');
         if (toggleEl) {
@@ -5126,6 +5327,7 @@ async function _switchAccountNow(newId) {
     applyBudgetOptionState();
     chartsEnabled = localStorage.getItem('f_charts_enabled_' + currentAccountId) !== '0'; // activé par défaut
     applyChartsOptionState();
+    loadControlLocal(); applyControlOptionState();
     if (window.appState) window.appState.tcdRedCells = window.appState.tcdRedCells || {};
     // Restauration immédiate (cache local) de l'onglet actif de ce compte, en attendant la
     // confirmation depuis Drive dans decryptPayload().
@@ -5220,7 +5422,8 @@ window.addAccount = async function() {
                 activeTab: 'view-summary',
                 chartsEnabled: true,
                 chequesEnabled: false,
-                chequesManual: []
+                chequesManual: [],
+                controlEnabled: false
             };
             let emptyPayload = JSON.stringify({vault: CryptoJS.AES.encrypt(JSON.stringify(emptyState), appSecretKey || '').toString()});
             let blob = new Blob([emptyPayload], {type:'application/json'});
@@ -8251,6 +8454,7 @@ document.addEventListener('DOMContentLoaded', function() {
             applyBudgetOptionState();
             chequesEnabled = localStorage.getItem('f_cheques_enabled_' + currentAccountId) === '1';
             applyChequesOptionState();
+            loadControlLocal(); applyControlOptionState();
             // v4.3.13 : sonde silencieuse pour savoir tout de suite (sans attendre une vraie
             // sauvegarde) si le chiffrement passera par le Web Worker ou par le mode de
             // compatibilité — met à jour le libellé dans Paramètres → Administration Drive.
@@ -8324,7 +8528,9 @@ window.importAccountFromDat = async function(input) {
             activeTab: decrypted.activeTab || 'view-summary',
             chartsEnabled: typeof decrypted.chartsEnabled === 'boolean' ? decrypted.chartsEnabled : true,
             chequesEnabled: !!decrypted.chequesEnabled,
-            chequesManual: Array.isArray(decrypted.chequesManual) ? decrypted.chequesManual : []
+            chequesManual: Array.isArray(decrypted.chequesManual) ? decrypted.chequesManual : [],
+            controlEnabled: !!decrypted.controlEnabled,
+            controlConfig: decrypted.controlConfig || undefined
         };
         let payload = JSON.stringify({ vault: CryptoJS.AES.encrypt(JSON.stringify(isolatedState), appSecretKey).toString() });
         let blob = new Blob([payload], { type: 'application/json' });

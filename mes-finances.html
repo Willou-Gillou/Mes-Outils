@@ -9,8 +9,8 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
-    <title>Mes finances - v4.5.6</title>
-    <!-- v4.5.6 - Connexion Google : après un échec de la fenêtre pop-up, l'appareil mémorise d'utiliser directement la connexion par redirection (une seule séquence d'écrans Google au lieu de deux) -->
+    <title>Mes finances - v4.6.0</title>
+    <!-- v4.6.0 - Contrôle de cohérence mensuel (option, désactivée par défaut) : flèche colorée sur les montants du Tableau de bord qui s'écartent de la médiane des 3 mois précédents et du même mois de l'an dernier, bulle de détail, vue « Contrôle du mois », seuils réglables -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js" integrity="sha384-S3wQ/l0OsbJoFeJC81UIr3JOlx/OzNJpRt1bV+yhpWQxPAahfpQtpxBSfn+Isslc" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://apis.google.com/js/api.js"></script>
@@ -18,7 +18,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-<link rel="stylesheet" href="style.css?v=4.5.6">
+<link rel="stylesheet" href="style.css?v=4.6.0">
     <!-- Tabulator -->
     <link href="https://cdnjs.cloudflare.com/ajax/libs/tabulator/5.5.2/css/tabulator.min.css" rel="stylesheet" integrity="sha384-sncDvYizz6zSZvBpA5xpvD49XkP4Fmf1TQ58G2eD3wSgxv8EcOZEZ9KaWU6yxAMw" crossorigin="anonymous" referrerpolicy="no-referrer">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tabulator/5.5.2/js/tabulator.min.js" integrity="sha384-QEy29Crujkm/PGSeS0Jh0wa7dhERa8mV/MhnRHyJpkq2ogOzHDyY+EpjCEcP+o8f" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
@@ -112,6 +112,8 @@
             <span style="font-size:0.82em;font-weight:600;color:var(--ink-soft);">Taille éléments tableau :</span>
             <button class="btn btn-outline" style="font-size:0.82em;padding:3px 8px;" onclick="window.adjustTcdFont(1)">+</button>
             <button class="btn btn-outline" style="font-size:0.82em;padding:3px 8px;" onclick="window.adjustTcdFont(-1)">−</button>
+            <span style="width:1px;height:24px;background:var(--ink-faint);margin:0 4px;"></span>
+            <button class="btn btn-outline" id="controlOpenBtn" style="display:none;font-size:0.82em;padding:4px 10px;font-weight:700;" onclick="window.openControlView()" title="Contrôle de cohérence d'un mois">🔍 Contrôle du mois</button>
         </div>
         <div id="tcdScrollWrapper" style="overflow:auto;max-height:calc(100vh - 180px);"><div id="summaryGrid" style="position:relative;width:max-content;"></div></div>
     </div>
@@ -609,6 +611,19 @@
                 Suivi chèques (liste des chèques encaissés et non encaissés)
             </label>
             <p style="color:var(--ink-soft);margin-top:8px;font-size:0.85em;">Active un onglet qui détecte automatiquement les chèques dans la Base de données (libellé/détails contenant "CHEQUE n°...") et anticipe les numéros suivants, non encore encaissés, à partir de la numérotation croissante des chèques.</p>
+            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:500;margin-top:16px;">
+                <input type="checkbox" id="optControlCb" style="width:18px;height:18px;" onchange="window.toggleControlOption(this.checked)">
+                Contrôle de cohérence mensuel (comparaison aux mois précédents et à l'an dernier)
+            </label>
+            <p style="color:var(--ink-soft);margin-top:8px;font-size:0.85em;">Ajoute dans le Tableau de bord une flèche colorée sur les montants qui s'écartent de la médiane des 3 mois précédents et du même mois de l'an dernier (détail au clic ou au survol), ainsi qu'un bouton « Contrôle du mois » qui liste les écarts à examiner. Les mois en cours ne sont pas évalués.</p>
+            <div id="controlConfigBox" style="display:none;margin-top:10px;padding:12px;background:var(--bg);border-radius:8px;">
+                <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:0.9em;">
+                    <label>Attention dès <input type="number" id="ctlWarnPct" class="input-text" min="1" max="500" step="1" style="width:76px;display:inline-block;" onchange="window.setControlConfig()"> %</label>
+                    <label>Alerte dès <input type="number" id="ctlAlertPct" class="input-text" min="1" max="1000" step="1" style="width:76px;display:inline-block;" onchange="window.setControlConfig()"> %</label>
+                    <label>Écart minimum <input type="number" id="ctlFloor" class="input-text" min="0" step="1" style="width:76px;display:inline-block;" onchange="window.setControlConfig()"> €</label>
+                </div>
+                <p style="color:var(--ink-soft);margin:8px 0 0 0;font-size:0.8em;">Une alerte rouge exige que les deux références (3 mois précédents et an dernier) s'écartent dans le même sens ; un seul écart très marqué donne une simple attention. Les écarts inférieurs au minimum en euros sont ignorés.</p>
+            </div>
             <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:500;margin-top:16px;">
                 <input type="checkbox" id="optDiagCb" style="width:18px;height:18px;" onchange="window.toggleDiagOption(this.checked)">
                 Diagnostic intégré (tests automatisés après mise à jour)
@@ -1122,6 +1137,19 @@
 <input type="file" id="ruleFileInput" accept=".csv, .xls, .xlsx" style="display:none">
 <div class="toast" id="toast">Message</div>
 
+<div class="overlay" id="controlOverlay">
+    <div class="modal" style="max-width:760px;width:96vw;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+            <h2 style="margin:0;">🔍 Contrôle du mois</h2>
+            <div style="display:flex;align-items:center;gap:8px;">
+                <select id="ctlMonthSelect" class="input-text" style="width:auto;font-weight:700;" onchange="window.renderControlView()"></select>
+                <button class="btn btn-outline" onclick="document.getElementById('controlOverlay').classList.remove('open')" style="padding:4px 10px; border-radius:20px;">✕</button>
+            </div>
+        </div>
+        <div id="controlBody"></div>
+    </div>
+</div>
+
 <div class="overlay" id="tcdDetailsOverlay">
     <div class="modal" style="max-width:98vw; width:1200px; padding:16px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
@@ -1262,7 +1290,7 @@
     <div style="font-size:1.1rem; font-weight:600; color:var(--ink); margin-top:16px;" id="loadingText">Chargement...</div>
 </div>
 
-<script src="app.js?v=4.5.6"></script>
+<script src="app.js?v=4.6.0"></script>
 <!-- MODALE GESTION COMPTES -->
 <div class="overlay" id="accountManagerModal">
   <div class="modal" style="max-width:480px;">
@@ -1290,7 +1318,7 @@
 </div>
 
 
-<script src="extras.js?v=4.5.6"></script>
+<script src="extras.js?v=4.6.0"></script>
 
 <div id="quittanceLigneTypeModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:9999;align-items:center;justify-content:center;">
     <div style="background:white;border-radius:10px;padding:24px;max-width:400px;width:92%;">
