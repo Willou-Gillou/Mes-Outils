@@ -1,7 +1,7 @@
 // ==== INITIALISATIONS GLOBALES V0.16.3 ====
 const $ = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
-const APP_VERSION = '4.6.1';
+const APP_VERSION = '4.6.2';
 const DRIVE_FILE_NAME = 'app_sys_data_v1.dat';
 const DRIVE_CLIENT_ID = '68487410553-mp697niljk1ov3sn2ucjfe8ckkqds48p.apps.googleusercontent.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/gmail.send';
@@ -2578,6 +2578,61 @@ function ctlAnomalies(idx, ym, axe, cfg, now) {
     });
     return out;
 }
+// ── v4.6.2 : cumul de l'exercice et rapprochement avec le Budget (lot 3) ─────────────────────────────
+// Début de l'exercice (mois civil) qui contient ym, d'après le mois de début d'exercice du compte
+const cmpFiscalStartYM = ym => ym - (((ym % 12) + 1 - fiscalStartMonth + 12) % 12);
+// Cumul depuis le début de l'exercice jusqu'au mois ym, comparé au même cumul un an plus tôt (nécessite au moins 2 mois)
+function cmpYtd(idx, r1, r2, ym, cfg) {
+    const start = cmpFiscalStartYM(ym), k = ym - start + 1; if (k < 2) return null;
+    const sum = off => { let s = 0, n = 0; for (let y = start; y <= ym; y++) { let e = idx[r1 + '\u0001' + r2 + '\u0001' + (y + off)]; if (e) { s += e.sum; n += e.n; } } return { sum: cmpRound2(s), n }; };
+    const cur = sum(0), ref = sum(-12); if (!cur.n || !ref.n) return null;
+    const d = cmpRound2(cur.sum - ref.sum), abs = Math.abs(d), pct = abs / Math.max(Math.abs(ref.sum), 0.01);
+    let lvl = 0; if (abs >= cfg.floor) { if (pct * 100 >= cfg.alertPct) lvl = 2; else if (pct * 100 >= cfg.warnPct) lvl = 1; }
+    return { cur: cur.sum, R: ref.sum, d, pct, lvl, k, start, favorable: d > 0 };
+}
+// Réel d'un mois selon la définition de l'onglet Budget : opérations dont la DATE RÉELLE tombe dans l'exercice, regroupées par DATE D'ÉCRITURE
+function ctlBudgetReal(ymTarget) {
+    const out = {}; let total = 0;
+    const exOf = ym => getFiscalYearLabel(String(Math.floor(ym / 12)), String(ym % 12 + 1).padStart(2, '0'), fiscalStartMonth);
+    const ex = exOf(ymTarget);
+    transactions.forEach(t => {
+        let a = Number(t.amount) || 0; if (!a) return;
+        let dOp = String(t.dateOp || t.dateExpense || ''), dEx = String(t.dateExpense || t.dateOp || '');
+        if (dOp.length < 7 || dEx.length < 7) return;
+        if (parseInt(dOp.slice(0, 4), 10) * 12 + parseInt(dOp.slice(5, 7), 10) - 1 !== ymTarget) return;
+        if (getFiscalYearLabel(dEx.slice(0, 4), dEx.slice(5, 7), fiscalStartMonth) !== ex) return;
+        let k = (t.cat1 || '_SANS_CATEGORIE') + '\u0001' + (t.cat2 || '_SANS_CATEGORIE');
+        out[k] = cmpRound2((out[k] || 0) + a); total = cmpRound2(total + a);
+    });
+    return { ex, byPair: out, total };
+}
+function ctlBudgetBlock(ym, cfg) {
+    if (!budgetEnabled) return '';
+    const mm = String(ym % 12 + 1).padStart(2, '0');
+    const ex = getFiscalYearLabel(String(Math.floor(ym / 12)), mm, fiscalStartMonth);
+    const node = budgetData && budgetData[ex]; if (!node) return '';
+    const budgetOf = (m2) => { const o = {}; let tot = 0, any = false; Object.keys(node).forEach(c1 => { if (c1.indexOf('__') === 0) return; Object.keys(node[c1] || {}).forEach(c2 => { let v = Number(node[c1][c2] && node[c1][c2][m2]) || 0; if (v) { o[c1 + '\u0001' + c2] = v; tot = cmpRound2(tot + v); any = true; } }); }); return { byPair: o, total: tot, any }; };
+    const bud = budgetOf(mm); if (!bud.any) return '';
+    const real = ctlBudgetReal(ym), ly = ctlBudgetReal(ym - 12), eur = formatCurrency;
+    const start = cmpFiscalStartYM(ym); let budCum = 0, realCum = 0;
+    for (let y = start; y <= ym; y++) { budCum = cmpRound2(budCum + budgetOf(String(y % 12 + 1).padStart(2, '0')).total); realCum = cmpRound2(realCum + ctlBudgetReal(y).total); }
+    const keys = {}; Object.keys(bud.byPair).forEach(k => keys[k] = 1); Object.keys(real.byPair).forEach(k => keys[k] = 1);
+    const rows = Object.keys(keys).map(k => { let [c1, c2] = k.split('\u0001'), b = bud.byPair[k] || 0, r = real.byPair[k] || 0; return { c1, c2, b, r, d: cmpRound2(r - b), l: ly.byPair[k] }; })
+        .filter(x => Math.abs(x.d) >= cfg.floor).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 12);
+    const pctTxt = (d, ref) => { if (!(Math.abs(ref) > 0.005)) return 'sans budget'; let p = Math.abs(d) / Math.abs(ref); return (d === 0 ? '' : (Math.abs(ref + d) > Math.abs(ref) ? '+' : '−')) + Math.round(p * 100) + ' %'; };
+    const ecartTxt = d => (d > 0 ? '+' : d < 0 ? '−' : '') + eur(Math.abs(d)); // le total mêle revenus et dépenses : écart en euros, sans pourcentage
+    const cls = d => d === 0 ? '' : (d > 0 ? 'cmp-good' : 'cmp-bad');
+    let h = '<h4 class="ctl-h">Budget / réel · ' + cmpMonthLabel(ym) + '</h4>';
+    h += '<div class="ctl-line ctl-k-budget"><div class="ctl-head"><b>Total du mois</b><span class="ctl-amt">' + eur(real.total) + '</span></div>'
+        + '<div class="ctl-ref"><span>Budget</span><span>' + eur(bud.total) + ' <span class="' + cls(real.total - bud.total) + '">écart ' + ecartTxt(real.total - bud.total) + '</span></span></div>'
+        + '<div class="ctl-ref"><span>Même mois ' + (Math.floor(ym / 12) - 1) + '</span><span>' + eur(ly.total) + '</span></div>'
+        + '<div class="ctl-ref"><span>Cumul exercice (' + (ym - start + 1) + ' mois) : budget → réel</span><span>' + eur(budCum) + ' → ' + eur(realCum) + ' <span class="' + cls(realCum - budCum) + '">écart ' + ecartTxt(realCum - budCum) + '</span></span></div></div>';
+    h += rows.length ? rows.map(x => '<div class="ctl-line ctl-k-budget ' + (x.d > 0 ? 'cmp-good' : 'cmp-bad') + '"><div class="ctl-head"><b>' + escapeHtml(x.c2 === '_SANS_CATEGORIE' ? x.c1 : x.c1 + ' › ' + x.c2) + '</b><span class="ctl-amt">' + eur(x.r) + '</span></div>'
+        + '<div class="ctl-ref"><span>Budget</span><span>' + (x.b ? eur(x.b) : '<span class="cmp-na">aucun</span>') + ' <span class="' + cls(x.d) + '">' + (x.b ? pctTxt(x.d, x.b) + ' (' + ecartTxt(x.d) + ')' : 'sans budget') + '</span></span></div>'
+        + '<div class="ctl-ref"><span>Même mois ' + (Math.floor(ym / 12) - 1) + '</span><span>' + (x.l !== undefined ? eur(x.l) : '<span class="cmp-na">—</span>') + '</span></div></div>').join('')
+        : '<p class="cmp-na">Réel conforme au budget (écarts sous le minimum de ' + cfg.floor + ' €).</p>';
+    return h;
+}
 window.renderControlView = function() {
     let body = $('controlBody'), sel = $('ctlMonthSelect');
     if (!sel.value) { body.innerHTML = '<p class="cmp-na" style="padding:16px 0;">Aucun mois terminé avec des opérations à contrôler.</p>'; return; }
@@ -2594,6 +2649,7 @@ window.renderControlView = function() {
     let uncat = transactions.filter(t => (!t.cat1 || !t.cat2 || t.cat1 === '_SANS_CATEGORIE' || t.cat2 === '_SANS_CATEGORIE') && ctlYMOf(t, axe) === ym).length;
 
     const eur = formatCurrency;
+    const totYtd = cmpYtd(idx, '__TOTAL__', '*', ym, controlConfig);
     const refLine = (lab, x) => x ? '<div class="ctl-ref"><span>' + lab + '</span><span>' + eur(x.R) + ' <span class="' + (x.lvl ? (x.d > 0 ? 'cmp-good' : 'cmp-bad') : '') + '">' + cmpPct(x) + '</span></span></div>' : '<div class="ctl-ref"><span>' + lab + '</span><span class="cmp-na">historique insuffisant</span></div>';
     const actions = it => {
         let rev = controlReviews[it.key], k = encodeURIComponent(it.key);
@@ -2608,6 +2664,8 @@ window.renderControlView = function() {
             let r = it.res; cls = r.favorable ? 'cmp-good' : (r.level === 'alert' ? 'cmp-bad' : 'cmp-warn');
             head = '<span class="cmp-ind ' + cls + '" style="cursor:default">' + (r.up ? '▲' : '▼') + '</span><b>' + escapeHtml(it.r2 === '_SANS_CATEGORIE' ? it.r1 : it.r1 + ' › ' + it.r2) + '</b><span class="ctl-amt">' + eur(r.cur) + '</span>';
             refs = refLine('Médiane 3 mois', r.med) + refLine('Même mois ' + Math.floor(r.lyYM / 12), r.ly);
+            let yt = cmpYtd(idx, it.r1, it.r2, ym, controlConfig);
+            if (yt) refs += refLine('Cumul exercice (' + yt.k + ' mois), an dernier', yt);
         } else if (it.kind === 'absent') {
             cls = 'cmp-warn'; clickable = false;
             head = '<span class="cmp-ind cmp-warn" style="cursor:default">∅</span><b>' + escapeHtml(it.r1 + ' › ' + it.r2) + '</b><span class="ctl-amt">absent</span>';
@@ -2633,6 +2691,7 @@ window.renderControlView = function() {
     let h = '<div class="ctl-summary">';
     if (tot) h += '<div><span>Solde du mois</span><b class="' + (tot.cur < 0 ? 'cmp-bad' : 'cmp-good') + '">' + eur(tot.cur) + '</b>' + (tot.med ? '<small>médiane 3 mois : ' + eur(tot.med.R) + '</small>' : '') + (tot.ly ? '<small>' + cmpMonthLabel(tot.lyYM) + ' : ' + eur(tot.ly.R) + '</small>' : '') + '</div>';
     h += '<div><span>Lignes évaluées</span><b>' + lines.length + '</b><small>' + flagged.length + ' écart(s)</small></div>';
+    if (totYtd) h += '<div><span>Cumul exercice (' + totYtd.k + ' mois)</span><b class="' + (totYtd.cur < 0 ? 'cmp-bad' : 'cmp-good') + '">' + eur(totYtd.cur) + '</b><small>an dernier : ' + eur(totYtd.R) + (totYtd.lvl ? ' <span class="' + (totYtd.d > 0 ? 'cmp-good' : 'cmp-bad') + '">' + cmpPct(totYtd) + '</span>' : '') + '</small></div>';
     h += '<div><span>Non catégorisées</span><b class="' + (uncat ? 'cmp-warn' : 'cmp-good') + '">' + uncat + '</b><small>' + (uncat ? 'à traiter avant de conclure' : 'rien à traiter') + '</small></div>';
     h += '<div><span>À traiter</span><b class="' + (pending ? 'cmp-warn' : 'cmp-good') + '">' + pending + '</b><small>' + (pending ? 'point(s) non expliqué(s)' : 'tout est expliqué') + '</small></div></div>';
     if (!pending && !uncat) h += '<div class="ctl-banner ctl-ok">✓ Mois clôturé : aucun point en attente, toutes les opérations sont catégorisées.</div>';
@@ -2643,6 +2702,12 @@ window.renderControlView = function() {
     else h += '<h4 class="ctl-h">Anomalies</h4><p class="cmp-na">Aucun prélèvement absent, double prélèvement ni nouvelle ligne.</p>';
     let favOpen = fav.filter(l => !isRev(l));
     if (favOpen.length) h += '<h4 class="ctl-h">Écarts favorables (' + favOpen.length + ')</h4>' + favOpen.map(card).join('');
+    // Cumul de l'exercice : les lignes dont le cumul s'écarte de celui de l'an dernier (information, rien à valider)
+    const ytdPairs = {}; Object.keys(idx).forEach(k => { let p = k.split('\u0001'); if (p[0] !== '__TOTAL__' && p[1] !== '*') ytdPairs[p[0] + '\u0001' + p[1]] = [p[0], p[1]]; });
+    const ytdRows = Object.values(ytdPairs).map(([r1, r2]) => ({ r1, r2, y: cmpYtd(idx, r1, r2, ym, controlConfig) })).filter(x => x.y && x.y.lvl >= 1 && Math.abs(x.y.d) >= controlConfig.floor)
+        .sort((a, b) => Math.abs(b.y.d) - Math.abs(a.y.d)).slice(0, 8);
+    if (ytdRows.length) h += '<h4 class="ctl-h">Cumul de l’exercice vs an dernier (' + ytdRows.length + ')</h4>' + ytdRows.map(x => '<div class="ctl-line ctl-k-cumul ' + (x.y.favorable ? 'cmp-good' : (x.y.lvl === 2 ? 'cmp-bad' : 'cmp-warn')) + '"><div class="ctl-head"><span class="cmp-ind ' + (x.y.favorable ? 'cmp-good' : (x.y.lvl === 2 ? 'cmp-bad' : 'cmp-warn')) + '" style="cursor:default">' + (Math.abs(x.y.cur) > Math.abs(x.y.R) ? '▲' : '▼') + '</span><b>' + escapeHtml(x.r2 === '_SANS_CATEGORIE' ? x.r1 : x.r1 + ' › ' + x.r2) + '</b><span class="ctl-amt">' + eur(x.y.cur) + '</span></div>' + refLine('Cumul ' + (Math.floor(ym / 12) - 1) + ' (' + x.y.k + ' mois)', x.y) + '</div>').join('');
+    h += ctlBudgetBlock(ym, controlConfig);
     if (doneList.length) h += '<details class="ctl-donebox"><summary>Expliqués (' + doneList.length + ')</summary>' + doneList.map(card).join('') + '</details>';
     h += '<p class="cmp-na" style="margin-top:14px;font-size:0.82em;">Seuils : attention dès ' + controlConfig.warnPct + ' %, alerte dès ' + controlConfig.alertPct + ' % sur les deux références, écart d’au moins ' + controlConfig.floor + ' €. Réglables dans Paramètres.</p>';
     body.innerHTML = h;

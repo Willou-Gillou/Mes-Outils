@@ -38,7 +38,9 @@ const vault = () => ({
         tx(L, 'DIVERS', 'CADEAU', -75),                                          // première opération de la catégorie → nouvelle ligne
     ],
     rules: [], categories: { CHARGES: ['ELEC', 'EAU'], REVENUS: ['SALAIRE'], LOISIRS: ['SPORT'], DIVERS: ['PETIT', 'NOUVEAU'], VIE: ['ALIM'] },
-    version: 'x', accounts: ACCOUNTS, settings: {}, accountId: 'default', savedCharts: [], quittancesBiens: [], budgetData: {},
+    version: 'x', accounts: ACCOUNTS, settings: {}, accountId: 'default', savedCharts: [], quittancesBiens: [],
+    budgetEnabled: true,
+    budgetData: { [String(Math.floor(L / 12))]: { CHARGES: { ELEC: { [String(L % 12 + 1).padStart(2, '0')]: -100 }, EAU: { [String(L % 12 + 1).padStart(2, '0')]: -50 } }, LOISIRS: { SPORT: { [String(L % 12 + 1).padStart(2, '0')]: -40 } } } },
 });
 
 (async () => {
@@ -103,7 +105,7 @@ const vault = () => ({
 
     console.log('\n4b. Anomalies et suivi « expliqué »');
     await page.click('#controlOpenBtn'); await sleep(300);
-    const cnt = () => page.evaluate(() => ({ abs: document.querySelectorAll('.ctl-k-absent').length, dbl: document.querySelectorAll('.ctl-k-double').length, nou: document.querySelectorAll('.ctl-k-nouveau').length, pend: document.querySelectorAll('.ctl-summary > div')[3].querySelector('b').textContent, doneBox: (document.querySelector('.ctl-donebox summary') || {}).textContent || '', banner: (document.querySelector('.ctl-banner') || {}).textContent || '', dbl_txt: (document.querySelector('.ctl-k-double') || {}).textContent || '' }));
+    const cnt = () => page.evaluate(() => ({ abs: document.querySelectorAll('.ctl-k-absent').length, dbl: document.querySelectorAll('.ctl-k-double').length, nou: document.querySelectorAll('.ctl-k-nouveau').length, pend: [...document.querySelectorAll('.ctl-summary > div')].find(d => /À traiter/.test(d.textContent)).querySelector('b').textContent, doneBox: (document.querySelector('.ctl-donebox summary') || {}).textContent || '', banner: (document.querySelector('.ctl-banner') || {}).textContent || '', dbl_txt: (document.querySelector('.ctl-k-double') || {}).textContent || '' }));
     let c = await cnt();
     check('2 prélèvements absents, 1 double prélèvement (2 × 29,90 €), 1 nouvelle ligne', c.abs === 2 && c.dbl === 1 && c.nou === 1 && /2 × /.test(c.dbl_txt) && /29,90/.test(c.dbl_txt), c);
     check('« À traiter » = 4 écarts défavorables + 4 anomalies = 8', c.pend === '8', c.pend);
@@ -131,6 +133,30 @@ const vault = () => ({
     c = await cnt();
     check('opération catégorisée + tout expliqué → « Mois clôturé »', /Mois clôturé/.test(c.banner), c);
     await page.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')));
+
+    console.log('\n4c. Cumul de l\'exercice et rapprochement Budget');
+    await page.evaluate(() => window.openControlView()); await sleep(300);
+    const vt = vault().transactions;
+    const startYM = L - (((L % 12) + 1 - 1 + 12) % 12), k = L - startYM + 1;       // exercice = janvier (défaut)
+    const sumPair = (c1, c2, a, b) => { let sm = 0, nn = 0; vt.forEach(t => { if (t.cat1 === c1 && t.cat2 === c2) { const y = parseInt(t.dateOp.slice(0, 4), 10) * 12 + parseInt(t.dateOp.slice(5, 7), 10) - 1; if (y >= a && y <= b) { sm += t.amount; nn++; } } }); return { sm: Math.round(sm * 100) / 100, nn }; };
+    const eCur = sumPair('CHARGES', 'ELEC', startYM, L), eRef = sumPair('CHARGES', 'ELEC', startYM - 12, L - 12);
+    const yt = await page.evaluate(L => { const r = cmpYtd(window._ctlIdx, 'CHARGES', 'ELEC', L, controlConfig); return r && { cur: r.cur, R: r.R, k: r.k }; }, L);
+    if (k >= 2) check('cumul exercice Électricité = somme janvier→mois contrôlé, comparée au même cumul l\'an dernier', yt && yt.cur === eCur.sm && yt.R === eRef.sm && yt.k === k, [yt, eCur, eRef]);
+    else check('1er mois de l\'exercice : pas de cumul (identique au mois)', yt === null, yt);
+    const cardTxt = await page.evaluate(() => document.getElementById('controlBody').textContent);
+    check('la carte « Cumul exercice » n\'apparaît que si l\'exercice compte au moins 2 mois', (k >= 2) === /Cumul exercice \(\d+ mois\)/.test(cardTxt), k);
+    const bt = await page.evaluate(() => ({ html: document.getElementById('controlBody').textContent, rows: [...document.querySelectorAll('.ctl-k-budget')].map(e => e.textContent) }));
+    check('section « Budget / réel » affichée avec le total du mois (budget −190,00 €)', /Budget \/ réel/.test(bt.html) && bt.rows[0].includes('Total du mois') && /190,00/.test(bt.rows[0]), bt.rows[0]);
+    const row = n => bt.rows.find(r => r.includes(n));
+    check('Électricité : budget −100,00 €, réel −186,00 €, +86 %', row('ELEC') && /186,00/.test(row('ELEC')) && /100,00/.test(row('ELEC')) && /\+86 %/.test(row('ELEC')), row('ELEC'));
+    check('Eau : budget prévu mais rien dépensé (réel −50 € non consommé)', row('EAU') && /50,00/.test(row('EAU')), row('EAU'));
+    check('Alimentation : réel sans budget signalé', row('ALIM') && /sans budget/.test(row('ALIM')), row('ALIM'));
+    const realTot = await page.evaluate(L => ctlBudgetReal(L).total, L);
+    const nodeTot = Math.round(vt.filter(t => { const y = parseInt(t.dateOp.slice(0, 4), 10) * 12 + parseInt(t.dateOp.slice(5, 7), 10) - 1; return y === L; }).reduce((a, t) => a + t.amount, 0) * 100) / 100;
+    check('réel du mois calculé comme l\'onglet Budget (somme des opérations du mois)', realTot === nodeTot, [realTot, nodeTot]);
+    await page.evaluate(() => { budgetEnabled = false; renderControlView(); });
+    check('option Budget désactivée : la section disparaît', !/Budget \/ réel/.test(await page.evaluate(() => document.getElementById('controlBody').textContent)));
+    await page.evaluate(() => { budgetEnabled = true; document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); });
 
     console.log('\n5. Seuils réglables');
     await page.evaluate(() => { document.getElementById('ctlFloor').value = 500; document.getElementById('ctlFloor').dispatchEvent(new Event('change')); }); await sleep(300);

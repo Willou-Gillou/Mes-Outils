@@ -1099,3 +1099,8 @@ label:has(input:disabled) { opacity: 0.45; cursor: not-allowed !important; }
 .ctl-banner.ctl-ok { background:#D1FAE5; border-color:#10B981; color:#065F46; }
 @media (max-width: 768px) { .ctl-mini { min-height:36px !important; padding:6px 12px !important; } }
 
+/* ══ v4.6.2 — cumul de l'exercice et rapprochement Budget ══ */
+.ctl-line.ctl-k-cumul, .ctl-line.ctl-k-budget { cursor:default; }
+.ctl-line.ctl-k-budget:not(.cmp-good):not(.cmp-bad) { border-left-color:#6B7280; }
+.ctl-line.ctl-k-cumul:hover, .ctl-line.ctl-k-budget:hover { background:var(--surface); }
+
