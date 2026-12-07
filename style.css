@@ -1087,3 +1087,15 @@ label:has(input:disabled) { opacity: 0.45; cursor: not-allowed !important; }
 .ctl-ref { font-size:0.85em; color:var(--ink-soft); }
 @media (max-width: 768px) { #cmpTip { font-size:14px; } .cmp-ind { padding:4px 6px; font-size:0.9em; } #controlOverlay .modal > div:first-child { flex-wrap:wrap; } }
 
+/* ══ v4.6.1 — anomalies et points expliqués ══ */
+.cmp-ind.cmp-done { background:#E5E7EB; color:#6B7280; }
+.cmp-abs { font-size:0.85em; }
+.ctl-line.ctl-k-absent { border-left-color:#6366F1; } .ctl-line.ctl-k-nouveau { border-left-color:#0EA5E9; }
+.ctl-line.ctl-reviewed { opacity:0.75; border-left-color:#9CA3AF !important; }
+.ctl-actions { margin-top:6px; } .ctl-mini { font-size:0.8em !important; padding:3px 9px !important; min-height:0 !important; }
+.ctl-editor { margin-top:6px; } .ctl-editor textarea { width:100%; font-size:0.85em; margin-bottom:6px; }
+.ctl-done-note { margin-top:6px; font-size:0.85em; color:var(--ink-soft); }
+.ctl-donebox { margin-top:14px; } .ctl-donebox summary { cursor:pointer; font-weight:600; font-size:0.95em; margin-bottom:8px; }
+.ctl-banner.ctl-ok { background:#D1FAE5; border-color:#10B981; color:#065F46; }
+@media (max-width: 768px) { .ctl-mini { min-height:36px !important; padding:6px 12px !important; } }
+

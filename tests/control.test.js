@@ -31,7 +31,11 @@ const vault = () => ({
         ...series('VIE', 'ALIM', [-300, -300, -300], -120, -310),               // dépense bien plus basse → favorable
         ...series('DIVERS', 'NOUVEAU', [null, null, null], -120, -50),          // médiane inexploitable, an dernier seul → attention
         tx(L, 'LOISIRS', '', 12),                                               // une opération non catégorisée ce mois-ci
-        ...series('CHARGES', 'EAU', [-50, -50, -50], 0, null).filter(t => t.amount !== 0), // ligne sans opération ce mois : non évaluée
+        ...series('CHARGES', 'EAU', [-50, -50, -50], null, null),               // 3 mois réguliers puis rien ce mois-ci → prélèvement absent
+        ...series('CHARGES', 'ASSUR', [-80, -80, -80], null, null),             // idem
+        tx(L - 1, 'LOISIRS', 'STREAMING', -29.9), tx(L - 2, 'LOISIRS', 'STREAMING', -29.9), tx(L - 3, 'LOISIRS', 'STREAMING', -29.9),
+        tx(L, 'LOISIRS', 'STREAMING', -29.9), tx(L, 'LOISIRS', 'STREAMING', -29.9),   // même libellé, même montant, 2 fois ce mois-ci → double prélèvement
+        tx(L, 'DIVERS', 'CADEAU', -75),                                          // première opération de la catégorie → nouvelle ligne
     ],
     rules: [], categories: { CHARGES: ['ELEC', 'EAU'], REVENUS: ['SALAIRE'], LOISIRS: ['SPORT'], DIVERS: ['PETIT', 'NOUVEAU'], VIE: ['ALIM'] },
     version: 'x', accounts: ACCOUNTS, settings: {}, accountId: 'default', savedCharts: [], quittancesBiens: [], budgetData: {},
@@ -64,8 +68,16 @@ const vault = () => ({
     check('Petit écart (15 €) sous le plancher : aucun indicateur', !petit, petit);
     check('Alimentation en baisse : favorable (vert) ▼', alim && alim.cls === 'cmp-good' && alim.arrow === '▼', alim);
     check('Ligne sans historique de 3 mois mais avec an dernier : attention', nouv && nouv.cls === 'cmp-warn', nouv);
-    check('Ligne sans opération ce mois-ci : non évaluée', !eau, eau);
+    check('Ligne sans opération ce mois-ci : pas de flèche d\'écart (mais voir « absent » plus bas)', !eau || eau.cls.includes('cmp-abs'), eau);
     check('un seul indicateur par cellule concernée, uniquement sur le mois contrôlé', a.every(i => i.r2 !== undefined) && a.length >= 5, a.length);
+
+    console.log('\n2b. Prélèvement absent dans la grille');
+    const absCells = a.filter(i => i.cls.includes('cmp-abs')).map(i => i.r2).sort();
+    check('Eau et Assurance (réguliers 3 mois, rien ce mois-ci) marqués ∅', absCells.join() === 'ASSUR,EAU', absCells);
+    await page.evaluate(() => document.querySelector('#summaryGrid .cmp-abs[data-r2="EAU"]').click()); await sleep(200);
+    const atip = await page.evaluate(() => document.getElementById('cmpTip').textContent);
+    check('la bulle indique « aucune opération », le montant habituel et « Prélèvement attendu absent »', /aucune opération/.test(atip) && /50,00/.test(atip) && /Prélèvement attendu absent/.test(atip), atip);
+    await page.mouse.click(5, 5); await sleep(100);
 
     console.log('\n3. Bulle de détail');
     await page.evaluate(() => document.querySelector('#summaryGrid .cmp-ind[data-r2="ELEC"]').click()); await sleep(200);
@@ -87,6 +99,37 @@ const vault = () => ({
     await page.evaluate(() => document.querySelector('.ctl-line[data-r2="ELEC"]').click()); await sleep(300);
     const det = await page.evaluate(() => ({ open: document.getElementById('tcdDetailsOverlay').classList.contains('open'), rows: document.querySelectorAll('#tcdDetailsTbody tr').length }));
     check('cliquer une ligne ouvre les opérations de ce mois pour cette catégorie', det.open && det.rows === 1, det);
+    await page.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')));
+
+    console.log('\n4b. Anomalies et suivi « expliqué »');
+    await page.click('#controlOpenBtn'); await sleep(300);
+    const cnt = () => page.evaluate(() => ({ abs: document.querySelectorAll('.ctl-k-absent').length, dbl: document.querySelectorAll('.ctl-k-double').length, nou: document.querySelectorAll('.ctl-k-nouveau').length, pend: document.querySelectorAll('.ctl-summary > div')[3].querySelector('b').textContent, doneBox: (document.querySelector('.ctl-donebox summary') || {}).textContent || '', banner: (document.querySelector('.ctl-banner') || {}).textContent || '', dbl_txt: (document.querySelector('.ctl-k-double') || {}).textContent || '' }));
+    let c = await cnt();
+    check('2 prélèvements absents, 1 double prélèvement (2 × 29,90 €), 1 nouvelle ligne', c.abs === 2 && c.dbl === 1 && c.nou === 1 && /2 × /.test(c.dbl_txt) && /29,90/.test(c.dbl_txt), c);
+    check('« À traiter » = 4 écarts défavorables + 4 anomalies = 8', c.pend === '8', c.pend);
+    await page.evaluate(() => { const b = document.querySelector('.ctl-line[data-r2="ELEC"] .ctl-actions button'); b.click(); });
+    await page.evaluate(() => { const ed = document.querySelector('.ctl-line[data-r2="ELEC"] .ctl-editor'); ed.querySelector('textarea').value = 'Facture annuelle de régularisation'; ed.querySelector('.btn-primary').click(); }); await sleep(400);
+    c = await cnt();
+    check('Électricité marquée expliquée : passe dans « Expliqués (1) », À traiter = 7', c.pend === '7' && /Expliqués \(1\)/.test(c.doneBox), c);
+    const elecGrid = await page.evaluate(() => { const e = document.querySelector('#summaryGrid .cmp-ind[data-r2="ELEC"]'); return e && e.className; });
+    check('l\'indicateur de la grille devient gris (expliqué)', elecGrid && elecGrid.includes('cmp-done'), elecGrid);
+    await page.evaluate(() => document.querySelector('#summaryGrid .cmp-ind[data-r2="ELEC"]').click()); await sleep(200);
+    check('la bulle rappelle la note', /Facture annuelle de régularisation/.test(await page.evaluate(() => document.getElementById('cmpTip').textContent)));
+    await page.mouse.click(5, 5); await sleep(100);
+    await sleep(1500);
+    const rv = dec(d.files.get(d.idA).content).controlReviews || {};
+    check('l\'explication est enregistrée dans le coffre Drive', Object.values(rv).some(r => r.note === 'Facture annuelle de régularisation'), rv);
+    await page.evaluate(() => { document.querySelector('.ctl-donebox').open = true; [...document.querySelectorAll('.ctl-donebox .ctl-done-note button')][0].click(); }); await sleep(400);
+    c = await cnt();
+    check('« Rouvrir » remet le point à traiter (8)', c.pend === '8' && !c.doneBox, c);
+    // tout expliquer
+    for (let i = 0; i < 20; i++) { const more = await page.evaluate(() => { const b = document.querySelector('.ctl-line:not(.ctl-reviewed) .ctl-actions button'); if (!b) return false; b.click(); const ed = b.parentElement.querySelector('.ctl-editor'); ed.querySelector('textarea').value = 'ok'; ed.querySelector('.btn-primary').click(); return true; }); if (!more) break; await sleep(150); }
+    c = await cnt();
+    check('tout expliqué mais 1 opération non catégorisée : pas encore « clôturé »', c.pend === '0' && !/clôturé/.test(c.banner) && /pas catégorisées/.test(c.banner), c);
+    await page.evaluate(() => { const t = transactions.find(x => !x.cat2 && x.cat1 === 'LOISIRS'); t.cat2 = 'SPORT'; renderControlView(); });
+    await page.evaluate(() => { window.openControlView(); }); await sleep(300);
+    c = await cnt();
+    check('opération catégorisée + tout expliqué → « Mois clôturé »', /Mois clôturé/.test(c.banner), c);
     await page.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')));
 
     console.log('\n5. Seuils réglables');
